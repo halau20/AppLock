@@ -88,3 +88,7 @@ FinderとDockは、操作できなくなるのを防ぐため対象にできま�
 | `Sources/Store.swift` | 設定の保存 |
 | `Sources/main.swift` | メニュー |
 | `Icon/AppIcon.icon` | アイコン（Icon Composerで開けます） |
+
+## ライセンス
+
+[MIT License](LICENSE)
