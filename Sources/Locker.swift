@@ -6,8 +6,9 @@ final class Locker {
     private let auth: Authenticator
     private let covers = Covers()
 
-    /// 認証済みのアプリと、最後に使っていた時刻
-    private var unlocked: [String: Date] = [:]
+    /// 認証済みのアプリ。認証したときに動いていたプロセスだけに効き、開き直した分には引き継がない
+    private struct Unlock { var last: Date; let pids: Set<pid_t> }
+    private var unlocked: [String: Unlock] = [:]
     private var authing: String?
     private var pending: String?
     private var generation = 0
@@ -39,8 +40,8 @@ final class Locker {
             if app.isActive, let id = app.bundleIdentifier { self.requestUnlock(id) }
         }
         observe(ws, NSWorkspace.didTerminateApplicationNotification) { [weak self] n in
-            guard let self, let id = Self.app(n)?.bundleIdentifier, Self.running(id).isEmpty else { return }
-            self.unlocked[id] = nil
+            guard let self, let id = Self.app(n)?.bundleIdentifier else { return }
+            self.expire(id)
         }
         for name in [NSWorkspace.willSleepNotification, NSWorkspace.screensDidSleepNotification,
                      NSWorkspace.sessionDidResignActiveNotification] {
@@ -68,8 +69,16 @@ final class Locker {
     func isUnlocked(_ id: String) -> Bool { unlocked[id] != nil }
 
     private func isLocked(_ app: NSRunningApplication) -> Bool {
-        guard let id = app.bundleIdentifier else { return false }
-        return store.apps[id] != nil && unlocked[id] == nil
+        guard let id = app.bundleIdentifier, store.apps[id] != nil else { return false }
+        if unlocked[id]?.pids.contains(app.processIdentifier) == false { unlocked[id] = nil }
+        return unlocked[id] == nil
+    }
+
+    /// 認証したプロセスがなくなったか、認証していないプロセスが増えたら、ロックに戻す
+    private func expire(_ id: String) {
+        guard let u = unlocked[id] else { return }
+        let now = Set(Self.running(id).map(\.processIdentifier))
+        if now.isEmpty || !now.isSubset(of: u.pids) { unlocked[id] = nil }
     }
 
     func add(_ id: String, name: String) {
@@ -100,7 +109,7 @@ final class Locker {
             if app.activationPolicy == .regular, app.isActive { previous = app }
             return
         }
-        if unlocked[id] != nil { unlocked[id] = Date(); return }
+        if !isLocked(app) { unlocked[id]?.last = Date(); return }
         shield(app)
         // 起動しただけで前面に来ていないアプリは、隠すだけで確認画面は出さない
         if n.name == NSWorkspace.didActivateApplicationNotification || app.isActive { requestUnlock(id) }
@@ -116,6 +125,7 @@ final class Locker {
     }
 
     func requestUnlock(_ id: String) {
+        expire(id)
         guard let name = store.apps[id], unlocked[id] == nil else { return }
         if let current = authing {
             if current != id { pending = id }
@@ -128,7 +138,7 @@ final class Locker {
                 if self.pending == nil { self.stepBack() }
                 return
             }
-            self.unlocked[id] = Date()
+            self.unlocked[id] = Unlock(last: Date(), pids: Set(Self.running(id).map(\.processIdentifier)))
             self.covers.remove(id)
             self.show(id)
         }
@@ -197,6 +207,7 @@ final class Locker {
     }
 
     private func enforce() {
+        for id in Array(unlocked.keys) { expire(id) }
         for id in store.apps.keys where unlocked[id] == nil {
             let apps = Self.running(id)
             for app in apps where !app.isHidden { app.hide() }
@@ -210,9 +221,9 @@ final class Locker {
         let limit = store.relockSeconds
         let idle = Self.idleSeconds()
         let front = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
-        for (id, last) in unlocked {
-            if id == front, idle < 2 { unlocked[id] = now; continue }
-            if limit > 0, now.timeIntervalSince(last) >= limit { unlocked[id] = nil }
+        for (id, u) in unlocked {
+            if id == front, idle < 2 { unlocked[id]?.last = now; continue }
+            if limit > 0, now.timeIntervalSince(u.last) >= limit { unlocked[id] = nil }
         }
         for (id, name) in store.apps {
             if unlocked[id] != nil { covers.remember(id, pids: Self.running(id).map(\.processIdentifier)) }

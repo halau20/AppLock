@@ -80,7 +80,24 @@ func exposed(_ seconds: Double, _ start: () -> Void) -> Double {
 if part == "relaunch" {
     // 解除した後に終了し、間を変えて開き直す。毎回、確認が出なければならない
     var open0 = 0
-    for d in [0.0, 0.05, 0.1, 0.2, 0.3, 0.5, 0.5, 0.8] {
+    // 旧プロセスの終了を処理する前に新しいプロセスが立ち上がった状態を、2つ目を起動して確実に作る
+    for i in 1...3 {
+        let n = prompts()
+        open(targetApp); _ = wait(3) { prompts() == n + 1 }; answer("ok"); _ = wait(3) { !hidden() }; pump(0.8)
+        let old = t(), m = prompts()
+        let c = NSWorkspace.OpenConfiguration(); c.activates = true; c.createsNewApplicationInstance = true
+        ws.openApplication(at: URL(fileURLWithPath: targetApp), configuration: c) { _, _ in }
+        _ = wait(3) { NSRunningApplication.runningApplications(withBundleIdentifier: target).count == 2 }
+        old?.forceTerminate(); _ = wait(2) { old?.isTerminated == true }
+        let ok = wait(2.5) { prompts() > m && hidden() }
+        print("     引き継ぎ\(i): \(ok ? "確認あり" : "確認なしで開いた " + state())")
+        if !ok { open0 += 1 }
+        if prompts() > m { answer("cancel"); pump(0.4) }
+        NSRunningApplication.runningApplications(withBundleIdentifier: target).forEach { $0.forceTerminate() }
+        _ = wait(2) { t() == nil }; pump(1.2)
+        try? FileManager.default.removeItem(atPath: dir + "/answer")
+    }
+    for d in [0.0, 0.1, 0.5, 0.5] {
         let n = prompts()
         open(targetApp); _ = wait(3) { prompts() == n + 1 }; answer("ok"); _ = wait(3) { !hidden() }; pump(d == 0.5 ? 0 : 0.5)
         let old = t()?.processIdentifier
